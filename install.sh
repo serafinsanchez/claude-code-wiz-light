@@ -8,114 +8,107 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/scripts" && pwd)"
 echo "=== WiZ Light for Claude Code ==="
 echo ""
 
-# 1. Prompt for bulb IP
-read -p "Enter your WiZ bulb IP address [192.168.1.248]: " BULB_IP
-BULB_IP="${BULB_IP:-192.168.1.248}"
-
-# 2. Test connectivity
-echo ""
-echo "Testing connection to $BULB_IP..."
-RESPONSE=$(echo -n '{"method":"getPilot","params":{}}' | nc -u -w2 "$BULB_IP" 38899 2>/dev/null || true)
-if [ -z "$RESPONSE" ]; then
-  echo "Warning: No response from $BULB_IP. Make sure:"
-  echo "  - Your WiZ bulb is powered on"
-  echo "  - You're on the same WiFi network"
-  echo "  - The IP address is correct (check the WiZ app)"
-  read -p "Continue anyway? [y/N]: " CONTINUE
-  if [ "$CONTINUE" != "y" ] && [ "$CONTINUE" != "Y" ]; then
-    echo "Aborted."
-    exit 1
-  fi
-else
-  echo "Bulb found!"
+if ! command -v python3 >/dev/null; then
+  echo "python3 is required. On macOS, install it with: xcode-select --install"
+  exit 1
 fi
 
-# 3. Copy scripts
+# Start from the current configuration when reinstalling. Versions before the
+# config file kept the IP in wiz-send.sh.
+CURRENT_IP="$(unset WIZ_BULB_IP; . "$HOOK_DIR/wiz.conf" 2>/dev/null && echo "$WIZ_BULB_IP" || true)"
+CURRENT_KEY="$(unset WIZ_SIGNING_KEY; . "$HOOK_DIR/wiz.conf" 2>/dev/null && echo "$WIZ_SIGNING_KEY" || true)"
+if [ -z "$CURRENT_IP" ] && [ -f "$HOOK_DIR/wiz-send.sh" ]; then
+  CURRENT_IP="$(sed -n 's/^WIZ_IP="\${WIZ_BULB_IP:-\([0-9.]*\)}"$/\1/p' "$HOOK_DIR/wiz-send.sh")"
+fi
+
+# 1. Prompt for bulb IP
+read -r -p "Enter your WiZ bulb IP address${CURRENT_IP:+ [$CURRENT_IP]}: " BULB_IP
+BULB_IP="${BULB_IP:-$CURRENT_IP}"
+if ! python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$BULB_IP" 2>/dev/null; then
+  echo "\"$BULB_IP\" is not an IP address. Find it in the WiZ app under Device info."
+  exit 1
+fi
+
+# 2. Test the bulb, asking for a signing key only if it needs one
+export WIZ_SIGNING_KEY="$CURRENT_KEY"
+while true; do
+  echo ""
+  echo "Testing $BULB_IP (the bulb should turn on)..."
+  RESULT=0
+  python3 "$SCRIPT_DIR/wiz.py" test "$BULB_IP" || RESULT=$?
+  case "$RESULT" in
+    0) echo "Bulb found!"; break ;;
+    4) echo "This bulb's firmware only accepts signed commands."
+       echo "In the WiZ app, export your home for local integration and copy the"
+       echo "udp_signing_key value from the exported JSON file." ;;
+    5) echo "The bulb rejected the signing key. Check the key, and that this computer's clock is right." ;;
+    *) if [ "$RESULT" = 3 ]; then
+         echo "Warning: No response from $BULB_IP. Make sure:"
+         echo "  - Your WiZ bulb is powered on"
+         echo "  - You're on the same WiFi network"
+         echo "  - The IP address is correct (check the WiZ app)"
+         echo "  - \"Allow Local Communication\" is enabled in the WiZ app"
+       else
+         echo "Warning: The bulb answered but rejected the test command."
+       fi
+       read -r -p "Continue anyway? [y/N]: " CONTINUE
+       if [ "$CONTINUE" != "y" ] && [ "$CONTINUE" != "Y" ]; then
+         echo "Aborted."
+         exit 1
+       fi
+       break ;;
+  esac
+  read -r -s -p "Signing key (32 characters, hidden): " WIZ_SIGNING_KEY
+  echo ""
+  if ! [[ "$WIZ_SIGNING_KEY" =~ ^[0-9a-fA-F]{32}$ ]]; then
+    echo "That's not a 32-character hex key. Aborted."
+    exit 1
+  fi
+done
+
+# 3. Copy scripts, keeping a copy of any that were customized
 echo ""
 echo "Installing scripts to $HOOK_DIR..."
 mkdir -p "$HOOK_DIR"
-cp "$SCRIPT_DIR/wiz-send.sh" "$HOOK_DIR/"
-cp "$SCRIPT_DIR/wiz-on.sh" "$HOOK_DIR/"
-cp "$SCRIPT_DIR/wiz-off.sh" "$HOOK_DIR/"
-cp "$SCRIPT_DIR/wiz-notify.sh" "$HOOK_DIR/"
-cp "$SCRIPT_DIR/wiz-complete.sh" "$HOOK_DIR/"
+for SRC in "$SCRIPT_DIR"/*; do
+  [ -f "$SRC" ] || continue
+  DEST="$HOOK_DIR/$(basename "$SRC")"
+  if [ -f "$DEST" ] && ! cmp -s "$SRC" "$DEST"; then
+    cp "$DEST" "$DEST.bak"
+    echo "  $(basename "$DEST") changed, previous version saved as $(basename "$DEST").bak"
+  fi
+  cp "$SRC" "$DEST"
+done
 chmod +x "$HOOK_DIR"/*.sh
 
-# 4. Set the bulb IP in the send script
-sed -i '' "s/192.168.1.248/$BULB_IP/g" "$HOOK_DIR/wiz-send.sh"
-echo "Scripts installed."
+# The key can control every light in the home, so keep this file private.
+(umask 077 && cat > "$HOOK_DIR/wiz.conf.tmp" <<EOF
+# Environment variables with the same names take precedence.
+: "\${WIZ_BULB_IP:=$BULB_IP}"
+: "\${WIZ_SIGNING_KEY:=$WIZ_SIGNING_KEY}"
+EOF
+)
+mv "$HOOK_DIR/wiz.conf.tmp" "$HOOK_DIR/wiz.conf"
 
-# 5. Configure hooks in settings.json
+# 4. Configure hooks in settings.json
 echo ""
 echo "Configuring Claude Code hooks..."
+python3 "$HOOK_DIR/wiz.py" hooks install "$SETTINGS" "$(claude --version 2>/dev/null || true)"
 
-if [ ! -f "$SETTINGS" ]; then
-  echo "{}" > "$SETTINGS"
-fi
-
-python3 -c "
-import json
-
-settings_path = '$SETTINGS'
-with open(settings_path, 'r') as f:
-    settings = json.load(f)
-
-if 'hooks' not in settings:
-    settings['hooks'] = {}
-
-hooks = settings['hooks']
-
-wiz_hooks = {
-    'SessionStart': {
-        'matcher': 'startup',
-        'hooks': [{'type': 'command', 'command': '~/.claude/hooks/wiz/wiz-on.sh', 'timeout': 5}]
-    },
-    'UserPromptSubmit': {
-        'matcher': '',
-        'hooks': [{'type': 'command', 'command': '~/.claude/hooks/wiz/wiz-on.sh', 'timeout': 5}]
-    },
-    'Stop': {
-        'hooks': [{'type': 'command', 'command': '~/.claude/hooks/wiz/wiz-off.sh', 'timeout': 5}]
-    },
-    'Notification': {
-        'matcher': '',
-        'hooks': [{'type': 'command', 'command': '~/.claude/hooks/wiz/wiz-notify.sh', 'timeout': 5, 'async': True}]
-    },
-    'TaskCompleted': {
-        'matcher': '',
-        'hooks': [{'type': 'command', 'command': '~/.claude/hooks/wiz/wiz-complete.sh', 'timeout': 5, 'async': True}]
-    }
-}
-
-for event, new_hook in wiz_hooks.items():
-    if event not in hooks:
-        hooks[event] = []
-    # Remove any existing wiz hooks (idempotent install)
-    hooks[event] = [h for h in hooks[event] if 'wiz' not in json.dumps(h)]
-    hooks[event].append(new_hook)
-
-with open(settings_path, 'w') as f:
-    json.dump(settings, f, indent=2)
-    f.write('\n')
-
-print('Hooks configured.')
-"
-
-# 6. Quick test
+# 5. Quick test
 echo ""
-echo "Quick test - turning bulb on..."
-"$HOOK_DIR/wiz-on.sh" 2>/dev/null
+echo "Quick test: blue, then off..."
+"$HOOK_DIR/wiz-notify.sh"
 sleep 2
-echo "Turning bulb off..."
-"$HOOK_DIR/wiz-off.sh" 2>/dev/null
+"$HOOK_DIR/wiz-off.sh"
 
 echo ""
 echo "Installation complete! Your WiZ bulb will now respond to Claude Code events."
 echo ""
-echo "  Bulb ON  = Claude is working"
-echo "  Bulb OFF = Claude finished responding"
-echo "  Blue     = Notification — persistent blue until the next Claude event"
-echo "  Green    = Task completed"
+echo "  Warm white = Claude is working"
+echo "  Off        = Claude finished, was interrupted, or the session ended"
+echo "  Blue       = Claude is waiting for you, until the next event"
+echo "  Green      = Task completed (brief flash)"
 echo ""
 echo "To customize colors/brightness, edit the scripts in: $HOOK_DIR"
 echo "To uninstall, run: ./uninstall.sh"
