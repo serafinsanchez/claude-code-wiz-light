@@ -97,8 +97,11 @@ class WizTest(unittest.TestCase):
     def install(self, stdin="127.0.0.1\n", **kwargs):
         return self.run_script(ROOT / "install.sh", stdin, **kwargs)
 
-    def hook(self, name):
-        result = self.run_script(self.hooks / f"{name}.sh")
+    def hook(self, name, **event):
+        event = {"session_id": "abc", "hook_event_name": "Test", **event}
+        if "agent_id" in event:  # Claude Code puts this before the event name
+            event["hook_event_name"] = event.pop("hook_event_name")
+        result = self.run_script(self.hooks / f"{name}.sh", json.dumps(event))
         self.assertEqual((result.stdout, result.stderr), ("", ""), "hooks must be silent")
 
     def read_settings(self):
@@ -112,8 +115,14 @@ class InstallTest(WizTest):
         old_wiz = {"type": "command", "command": "~/.claude/hooks/wiz/wiz-off.sh", "timeout": 5}
         original = {"model": "opus", "hooks": {"Stop": [{"hooks": [mine]}]}}
         self.settings.parent.mkdir()
+        session_start = {"matcher": "startup", "hooks": [{**old_wiz, "command": "~/.claude/hooks/wiz/wiz-on.sh"}]}
         self.settings.write_text(
-            json.dumps({"model": "opus", "hooks": {"Stop": [{"hooks": [mine, old_wiz]}]}})
+            json.dumps(
+                {
+                    "model": "opus",
+                    "hooks": {"SessionStart": [session_start], "Stop": [{"hooks": [mine, old_wiz]}]},
+                }
+            )
         )
         self.install()
         self.install("\n")  # keeps the configured IP, and doesn't duplicate hooks
@@ -191,6 +200,24 @@ class HookTest(WizTest):
         start = time.monotonic()
         self.hook("wiz-on")
         self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_resumes_only_when_the_waiting_session_continues(self):
+        big = [{"tool_name": "Bash", "tool_response": '"agent_id" "session_id": "x"' * 50000}]
+        self.hook("wiz-resume", tool_calls=big)  # not blue, so nothing to do
+        self.hook("wiz-notify")
+        self.hook("wiz-resume", session_id="other", tool_calls=big)
+        self.hook("wiz-resume", agent_id="sub", tool_calls=big)
+        time.sleep(0.1)
+        self.assertEqual(self.fake.writes, [BLUE])
+        self.hook("wiz-resume", tool_calls=big)
+        time.sleep(0.1)
+        self.assertEqual(self.fake.writes, [BLUE, ON])
+
+    def test_resumes_after_a_flash(self):
+        self.flash("wiz-notify")
+        self.hook("wiz-resume")
+        time.sleep(0.1)
+        self.assertEqual(self.fake.writes, [BLUE, GREEN, BLUE, ON])
 
     def test_flash_returns_to_working(self):
         self.assertEqual(self.flash("wiz-on"), [ON, GREEN, ON])

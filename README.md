@@ -10,18 +10,20 @@ Uses [Claude Code hooks](https://code.claude.com/docs/en/hooks) to run small bas
 
 | Claude Code Event | Bulb Behavior |
 |---|---|
-| Session starts, or you send a prompt | Warm white ON (2700K, 80%) |
+| You send a prompt | Warm white ON (2700K, 80%) |
 | Claude finishes, you interrupt it, or the API fails | OFF |
 | Session ends | OFF |
-| Claude needs permission or input | Blue until the next event |
+| Claude needs permission or input | Blue until you answer |
 | Task completed | Green flash, then back to how it was |
+
+After you approve a command, the light turns white again when that command finishes, because Claude Code has no event for the approval itself.
 
 If you run several sessions at once, the bulb shows whichever event came last.
 
 ## Requirements
 
 - A [WiZ](https://www.wizconnected.com/) smart bulb on the same WiFi network
-- [Claude Code](https://code.claude.com/docs/en/overview) CLI, ideally 2.1.335 or later (older versions can't turn the bulb off when you interrupt Claude or the API fails)
+- [Claude Code](https://code.claude.com/docs/en/overview) CLI, ideally 2.1.335 or later (on older versions, the bulb stays on when you interrupt Claude or the API fails, and stays blue after you answer)
 - macOS or Linux, with `python3` (used by the installer, and for signing on newer bulbs)
 
 ## Install

@@ -29,8 +29,8 @@ WAITING_FOR_YOU = (
 
 # event -> (script, matcher, extra handler fields)
 HOOKS = {
-    "SessionStart": ("wiz-on.sh", "startup", {}),
     "UserPromptSubmit": ("wiz-on.sh", None, {}),
+    "PostToolBatch": ("wiz-resume.sh", None, {}),
     "Stop": ("wiz-off.sh", None, {}),
     "StopFailure": ("wiz-off.sh", None, {}),
     "Interrupt": ("wiz-off.sh", None, {}),
@@ -39,9 +39,9 @@ HOOKS = {
     # Sleeps during the flash, so it can't hold up Claude.
     "TaskCompleted": ("wiz-complete.sh", None, {"async": True}),
 }
-# Stop doesn't run when you press Esc or the API fails. These events do, but
-# older versions don't know them.
-NEW_EVENTS = {"StopFailure", "Interrupt"}
+# Stop doesn't run when you press Esc or the API fails, so those need their own
+# events. Older versions don't know all of these.
+NEW_EVENTS = {"PostToolBatch", "StopFailure", "Interrupt"}
 NEW_EVENTS_SINCE = (2, 1, 335)
 
 
@@ -150,7 +150,8 @@ def write_hooks(action, path, version_text=""):
     os.replace(tmp, path)
     if action == "install" and (version is None or version < NEW_EVENTS_SINCE):
         needed = ".".join(map(str, NEW_EVENTS_SINCE))
-        print("Note: the bulb will stay on when you interrupt Claude or the API fails.")
+        print("Note: the bulb will stay on when you interrupt Claude or the API fails,")
+        print("and stay blue after you answer Claude.")
         print(f"Update Claude Code to {needed} or later and run install.sh again to fix that.")
 
 
