@@ -1,25 +1,28 @@
 # WiZ Light for Claude Code
 
-Turn your [WiZ smart bulb](https://www.wizconnected.com/) into a real-time activity indicator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
+Turn your [WiZ smart bulb](https://www.wizconnected.com/) into a real-time activity indicator for [Claude Code](https://code.claude.com/docs/en/overview).
 
-The bulb lights up when Claude is working, turns off when it's done, stays blue for notifications (waiting for input) until the next Claude lifecycle event changes it, and flashes green when tasks complete.
+The bulb lights up when Claude is working, turns off when it's done, stays blue while Claude is waiting for you, and flashes green when tasks complete.
 
 ## How It Works
 
-Uses [Claude Code hooks](https://docs.anthropic.com/en/docs/claude-code/hooks) to trigger bash scripts that send UDP commands directly to your WiZ bulb on the local network. Zero external dependencies — just `netcat` (pre-installed on macOS/Linux).
+Uses [Claude Code hooks](https://code.claude.com/docs/en/hooks) to run small bash scripts that send UDP commands directly to your WiZ bulb on the local network. The scripts don't wait for the bulb, so they don't slow Claude down.
 
 | Claude Code Event | Bulb Behavior |
 |---|---|
-| You send a prompt | Warm white ON (2700K, 80%) |
-| Claude finishes responding | OFF |
-| Notification (waiting for input) | Persistent blue until the next Claude event |
-| Task completed | Green flash, then warm white |
+| Session starts, or you send a prompt | Warm white ON (2700K, 80%) |
+| Claude finishes, you interrupt it, or the API fails | OFF |
+| Session ends | OFF |
+| Claude needs permission or input | Blue until the next event |
+| Task completed | Green flash, then back to how it was |
+
+If you run several sessions at once, the bulb shows whichever event came last.
 
 ## Requirements
 
 - A [WiZ](https://www.wizconnected.com/) smart bulb on the same WiFi network
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI
-- macOS or Linux (uses `nc` for UDP)
+- [Claude Code](https://code.claude.com/docs/en/overview) CLI, ideally 2.1.335 or later (older versions can't turn the bulb off when you interrupt Claude or the API fails)
+- macOS or Linux, with `python3` (used by the installer, and for signing on newer bulbs)
 
 ## Install
 
@@ -31,10 +34,12 @@ cd claude-code-wiz-light
 
 The installer will:
 1. Ask for your bulb's IP address (find it in the WiZ app under Device Info)
-2. Test the connection
+2. Test the bulb, and ask for a signing key if its firmware needs one
 3. Copy scripts to `~/.claude/hooks/wiz/`
 4. Add hooks to your Claude Code settings
-5. Run a quick on/off test
+5. Run a quick light test
+
+To update, `git pull` and run `./install.sh` again. It keeps your bulb's IP address, and saves any scripts you customized with a `.bak` extension before replacing them.
 
 ## Uninstall
 
@@ -69,11 +74,11 @@ Edit `~/.claude/hooks/wiz/wiz-on.sh`:
 
 ### Change notification/completion colors
 
-Edit `wiz-notify.sh` or `wiz-complete.sh` — modify the RGB values in the first `setPilot` call.
+Edit `wiz-notify.sh` or `wiz-complete.sh` and modify the RGB values in the `setPilot` call.
 
 ### Change the bulb IP
 
-Edit `~/.claude/hooks/wiz/wiz-send.sh` and update the default IP, or set the `WIZ_BULB_IP` environment variable:
+Edit `~/.claude/hooks/wiz/wiz.conf`, or set the `WIZ_BULB_IP` environment variable, which takes precedence:
 
 ```bash
 export WIZ_BULB_IP=192.168.1.100
@@ -84,35 +89,51 @@ export WIZ_BULB_IP=192.168.1.100
 | Parameter | Range | Description |
 |---|---|---|
 | `state` | `true`/`false` | Power on/off |
-| `temp` | 2200-6200 | Color temperature in Kelvin |
+| `temp` | 2200-6500 | Color temperature in Kelvin |
 | `dimming` | 10-100 | Brightness percentage |
 | `r`, `g`, `b` | 0-255 | RGB color values |
-| `sceneId` | 1-35 | Built-in light scenes |
+| `sceneId` | 1-36, 40, 1000 | Built-in light scenes |
 | `speed` | 10-200 | Dynamic scene speed |
 
 ## How It Works (Technical)
 
-WiZ bulbs run a local UDP server on port 38899 that accepts JSON commands — no cloud, no authentication, no API keys. The scripts use `netcat` to send single UDP packets:
+WiZ bulbs run a local UDP server on port 38899 that accepts JSON commands, with no cloud involved. The scripts send packets with bash's built-in `/dev/udp`:
 
 ```bash
-echo -n '{"id":1,"method":"setPilot","params":{"state":true}}' | nc -u -w1 192.168.1.248 38899
+echo -n '{"id":1,"method":"setPilot","params":{"state":true}}' > /dev/udp/192.168.1.100/38899
 ```
 
-Claude Code [hooks](https://docs.anthropic.com/en/docs/claude-code/hooks) are configured in `~/.claude/settings.json` to run these scripts on lifecycle events like `SessionStart`, `Stop`, `Notification`, etc.
+The hooks are configured in `~/.claude/settings.json`.
+
+### Signed commands
+
+Some newer WiZ firmware still answers status requests but rejects commands that aren't signed. If the installer finds that your bulb is one of these, it asks for a key. In the WiZ app, export your home for local integration and copy `udp_signing_key` from the exported JSON file. The key is stored in `~/.claude/hooks/wiz/wiz.conf`, readable only by you.
 
 ## Troubleshooting
 
 **Bulb doesn't respond:**
 - Verify the IP: open the WiZ app > Device Info
 - Check you're on the same WiFi network
-- Test manually: `~/.claude/hooks/wiz/wiz-on.sh`
+- Make sure "Allow Local Communication" is enabled in the WiZ app
+- Run `./install.sh` again. It tests the bulb and tells you what's wrong, including when a firmware update has started requiring signed commands
 
 **Bulb IP changed:**
-- WiZ bulbs get IPs via DHCP, so the IP may change. Set a static IP/DHCP reservation in your router, or update `~/.claude/hooks/wiz/wiz-send.sh`.
+- WiZ bulbs get IPs via DHCP, so the IP may change. Set a static IP/DHCP reservation in your router, or update `~/.claude/hooks/wiz/wiz.conf`.
 
 **Scripts work manually but not via hooks:**
 - Run `claude --debug` to see hook execution logs
 - Check `~/.claude/settings.json` is valid JSON
+
+**The bulb overrides colors you set another way:**
+- The hooks set the light on every prompt and turn it off after every response. If you also control lights from Claude with [wiz-light-mcp](https://github.com/serafinsanchez/wiz-light-mcp), use a different bulb for that.
+
+## Development
+
+```bash
+python3 -m unittest discover tests
+```
+
+The tests install into a temporary home folder and use a simulated bulb, so no hardware is needed.
 
 ## License
 
