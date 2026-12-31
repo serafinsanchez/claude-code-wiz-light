@@ -8,7 +8,7 @@ sleep 1.5
 if [ "$(cat "$DIR/.state" 2>/dev/null)" = "$BEFORE" ]; then
   case "${BEFORE%% *}" in
     off) "$DIR/wiz-off.sh" ;;
-    notify) "$DIR/wiz-notify.sh" ;;
+    notify) "$DIR/wiz-notify.sh" "${BEFORE##* }" ;;
     *) "$DIR/wiz-on.sh" ;;
   esac
 fi

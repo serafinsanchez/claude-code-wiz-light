@@ -98,7 +98,7 @@ python3 "$HOOK_DIR/wiz.py" hooks install "$SETTINGS" "$(claude --version 2>/dev/
 # 5. Quick test
 echo ""
 echo "Quick test: blue, then off..."
-"$HOOK_DIR/wiz-notify.sh"
+"$HOOK_DIR/wiz-notify.sh" </dev/null
 sleep 2
 "$HOOK_DIR/wiz-off.sh"
 
@@ -107,7 +107,7 @@ echo "Installation complete! Your WiZ bulb will now respond to Claude Code event
 echo ""
 echo "  Warm white = Claude is working"
 echo "  Off        = Claude finished, was interrupted, or the session ended"
-echo "  Blue       = Claude is waiting for you, until the next event"
+echo "  Blue       = Claude is waiting for you, until you answer"
 echo "  Green      = Task completed (brief flash)"
 echo ""
 echo "To customize colors/brightness, edit the scripts in: $HOOK_DIR"

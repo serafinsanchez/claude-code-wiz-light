@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: wiz-send.sh '<json command>' [state name]
+# Usage: wiz-send.sh '<json command>' [state name] [session id]
 #
 # Sends one command to the bulb without waiting for a reply, so hooks never
 # slow Claude down. It must stay silent and exit 0: Claude Code can feed a
@@ -11,8 +11,9 @@ if [ -z "$WIZ_BULB_IP" ]; then
   exit 0
 fi
 
-# Lets wiz-complete.sh tell whether another event has changed the light.
-[ -n "$2" ] && echo "$2 $$-$RANDOM" > "$DIR/.state"
+# Lets wiz-complete.sh and wiz-resume.sh tell what the light is showing, and
+# whether another event has changed it.
+[ -n "$2" ] && echo "$2 $$-$RANDOM $3" > "$DIR/.state"
 
 MSG="$1"
 if [ -n "$WIZ_SIGNING_KEY" ]; then
